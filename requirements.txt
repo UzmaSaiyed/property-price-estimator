@@ -1,9 +1,11 @@
-numpy
-pandas
-scikit-learn
+# API + model (pins scikit-learn and xgboost to the training versions)
+-r backend/requirements.txt
+
+# Notebooks
 matplotlib
 seaborn
 jupyter
-joblib
+
+# Tests
 pytest
-xgboost
+httpx

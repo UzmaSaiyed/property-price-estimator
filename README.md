@@ -31,7 +31,21 @@ pip install -r requirements.txt
 
 ## Usage
 
-_Coming soon._
+Train the model by running `notebooks/train_model.ipynb`. This writes `models/price_model.joblib` and `models/metrics.json`.
+
+Start the API from the project root:
+
+```bash
+uvicorn backend.main:app --reload
+```
+
+- `GET /options` returns the choices for the form: localities, area types, property ages, facings and amenities.
+- `POST /predict` returns the price in crore, a low–high range, 5 similar listings, and a `low_confidence` flag.
+- Interactive docs: http://127.0.0.1:8000/docs
+
+CORS allows the React dev server on ports 5173 and 3000. To allow other origins, set `CORS_ORIGINS` (comma-separated).
+
+Run the tests with `pytest`.
 
 ## License
 

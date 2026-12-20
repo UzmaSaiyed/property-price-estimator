@@ -1,0 +1,67 @@
+"""FastAPI app for the Mumbai flat price model.
+
+Run from the project root:
+    uvicorn backend.main:app --reload
+"""
+import os
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+
+from backend.predictor import PricePredictor
+from backend.schemas import (
+    AMENITIES, AREA_TYPES, FACINGS, PROPERTY_AGES,
+    OptionsResponse, PredictRequest, PredictResponse,
+)
+
+# React dev servers: Vite (5173) and Create React App (3000).
+# Override with a comma-separated CORS_ORIGINS environment variable.
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+
+
+def cors_origins():
+    value = os.getenv("CORS_ORIGINS")
+    if not value:
+        return DEFAULT_CORS_ORIGINS
+    return [origin.strip() for origin in value.split(",") if origin.strip()]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Load the model, metrics and listings once, not on every request.
+    app.state.predictor = PricePredictor()
+    yield
+
+
+app = FastAPI(title="Mumbai Flat Price Predictor", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins(),
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.get("/options", response_model=OptionsResponse)
+def options(request: Request):
+    """Choices for the prediction form."""
+    return {
+        "localities": request.app.state.predictor.localities,
+        "area_types": list(AREA_TYPES),
+        "property_ages": list(PROPERTY_AGES),
+        "facings": list(FACINGS),
+        "amenities": [{"key": key, "label": label} for key, label in AMENITIES.items()],
+    }
+
+
+@app.post("/predict", response_model=PredictResponse)
+def predict(body: PredictRequest, request: Request):
+    """Predicted price in crore, a likely range, and 5 similar listings."""
+    return request.app.state.predictor.predict(body)

@@ -1,0 +1,11 @@
+# What the API needs to run.
+# scikit-learn and xgboost must match the versions that trained
+# models/price_model.joblib, or the saved model may not load or may predict differently.
+# If you retrain with newer versions, update these pins.
+scikit-learn==1.10.0
+xgboost==3.4.1
+numpy
+pandas
+joblib
+fastapi
+uvicorn[standard]
