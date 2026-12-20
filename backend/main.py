@@ -52,12 +52,15 @@ app.add_middleware(
 @app.get("/options", response_model=OptionsResponse)
 def options(request: Request):
     """Choices for the prediction form."""
+    predictor = request.app.state.predictor
     return {
-        "localities": request.app.state.predictor.localities,
+        "localities": predictor.localities,
         "area_types": list(AREA_TYPES),
         "property_ages": list(PROPERTY_AGES),
         "facings": list(FACINGS),
         "amenities": [{"key": key, "label": label} for key, label in AMENITIES.items()],
+        "typical_amenities": predictor.typical_amenities,
+        "city_typical_amenities": predictor.city_typical_amenities,
     }
 
 

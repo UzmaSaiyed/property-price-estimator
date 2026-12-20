@@ -67,7 +67,6 @@ export default function ResultCard({ result, payload, amenityLabels, stale, upda
 
   const { low_crore, high_crore } = result.price_range
   const assumed = result.assumed_amenities.length
-  const totalAmenities = Object.keys(amenityLabels).length
 
   return (
     <section className={`panel result-card${updating ? ' is-updating' : ''}`} aria-live="polite" aria-busy={updating}>
@@ -101,11 +100,8 @@ export default function ResultCard({ result, payload, amenityLabels, stale, upda
 
       <div className="result-footer">
         <p className="muted small">
-          {assumed === totalAmenities
-            ? 'No amenities selected, so all are assumed absent.'
-            : assumed === 1
-              ? 'The 1 amenity not selected is assumed absent.'
-              : assumed > 1 && `The ${assumed} amenities not selected are assumed absent.`}
+          {assumed > 0 &&
+            `${assumed} ${assumed === 1 ? 'amenity wasn’t' : 'amenities weren’t'} specified, so the locality’s typical values were assumed.`}
         </p>
         <button type="button" className="btn btn-secondary" onClick={onCopy}>
           {copyState === 'copied' ? '✓ Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy client summary'}

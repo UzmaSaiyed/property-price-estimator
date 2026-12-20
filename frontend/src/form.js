@@ -10,11 +10,17 @@ export const EMPTY_FORM = {
   facing: '',
   floor: '',
   total_floors: '',
-  amenities: {}, // { lift: true, ... } only ticked ones
+  amenities: {}, // { lift: true, gym: false, ... } every amenity, once the options have loaded
 }
 
 // Fields that live under "More details", so it can open when one has an error.
-export const MORE_DETAIL_FIELDS = ['property_age', 'facing', 'floor', 'total_floors', 'amenities']
+export const MORE_DETAIL_FIELDS = ['property_age', 'facing', 'floor', 'total_floors']
+
+/** Every amenity key -> ticked, with the given typical ones ticked. */
+export function amenityDefaults(amenityOptions, typical) {
+  const ticked = new Set(typical)
+  return Object.fromEntries(amenityOptions.map(({ key }) => [key, ticked.has(key)]))
+}
 
 const isWhole = (value) => /^\d+$/.test(String(value).trim())
 
@@ -58,9 +64,9 @@ export function buildPayload(form) {
   if (form.floor !== '') payload.floor = Number(form.floor)
   if (form.total_floors !== '') payload.total_floors = Number(form.total_floors)
 
-  // Only ticked amenities are sent; the backend treats the rest as absent.
-  const ticked = Object.keys(form.amenities).filter((key) => form.amenities[key])
-  if (ticked.length) payload.amenities = Object.fromEntries(ticked.map((key) => [key, true]))
+  // Every amenity is sent as true/false, so the model uses exactly what the form shows.
+  const keys = Object.keys(form.amenities)
+  if (keys.length) payload.amenities = Object.fromEntries(keys.map((key) => [key, Boolean(form.amenities[key])]))
 
   return payload
 }

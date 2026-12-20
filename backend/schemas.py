@@ -43,7 +43,9 @@ Facing = Literal[FACINGS]
 
 
 class Amenities(BaseModel):
-    """Each amenity is true/false. Any amenity left out is assumed absent."""
+    """Each amenity is true/false. Any amenity left out is set to the locality's typical
+    value: present if over 50% of its listings have it (city-wide figures if the locality
+    has fewer than 10 listings or isn't in the data)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -122,7 +124,10 @@ class PredictResponse(BaseModel):
     locality_listings: int = Field(description="Number of listings for this locality in the training data.")
     low_confidence: bool
     low_confidence_reason: Optional[str]
-    assumed_amenities: list[str] = Field(description="Amenities not given in the request, assumed absent (0).")
+    assumed_amenities: list[str] = Field(
+        description="Amenities not given in the request, set to the locality's typical value "
+                    "(city-wide if it has fewer than 10 listings or isn't in the data)."
+    )
     similar_flats: list[SimilarFlat]
 
 
@@ -137,3 +142,8 @@ class OptionsResponse(BaseModel):
     property_ages: list[str]
     facings: list[str]
     amenities: list[AmenityOption]
+    typical_amenities: dict[str, list[str]] = Field(
+        description="Locality -> amenity keys present in over 50% of its listings "
+                    "(city-wide figures for localities with fewer than 10 listings)."
+    )
+    city_typical_amenities: list[str] = Field(description="Typical amenities for localities not in the data.")

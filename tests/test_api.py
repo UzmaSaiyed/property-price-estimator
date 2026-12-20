@@ -50,6 +50,25 @@ def test_options_lists_form_choices(client):
     assert all(a["label"] for a in body["amenities"])
 
 
+def typical_from_data(rows):
+    """Amenity keys present in over 50% of the given listings."""
+    return [key for key in AMENITIES if rows["amenity_" + key].mean() > 0.5]
+
+
+CITY_TYPICAL = typical_from_data(LISTINGS)
+
+
+def test_options_typical_amenities(client):
+    body = client.get("/options").json()
+    typical = body["typical_amenities"]
+
+    assert body["city_typical_amenities"] == CITY_TYPICAL
+    assert set(typical) == set(LISTINGS["locality"])
+    assert all(set(keys) <= set(AMENITIES) for keys in typical.values())
+    assert typical[COMMON_LOCALITY] == typical_from_data(LISTINGS[LISTINGS["locality"] == COMMON_LOCALITY])
+    assert typical[RARE_LOCALITY] == CITY_TYPICAL
+
+
 # ---------- POST /predict: successful predictions ----------
 
 def test_predict_minimal_request(client):
@@ -102,8 +121,25 @@ def test_given_amenities_are_not_assumed(client):
     assert len(body["assumed_amenities"]) == len(AMENITIES) - 2
 
 
+@pytest.mark.parametrize("locality, typical", [
+    (COMMON_LOCALITY, typical_from_data(LISTINGS[LISTINGS["locality"] == COMMON_LOCALITY])),
+    (RARE_LOCALITY, CITY_TYPICAL),
+    ("Atlantis", CITY_TYPICAL),
+])
+def test_missing_amenities_use_typical_values(client, locality, typical):
+    request = {**VALID, "locality": locality}
+    implicit = client.post("/predict", json=request).json()
+    explicit = client.post("/predict", json={
+        **request, "amenities": {key: key in typical for key in AMENITIES},
+    }).json()
+
+    assert implicit["assumed_amenities"] == list(AMENITIES)
+    assert explicit["assumed_amenities"] == []
+    assert implicit["price_crore"] == explicit["price_crore"]
+
+
 def test_amenities_change_the_price(client):
-    none = client.post("/predict", json=VALID).json()["price_crore"]
+    none = client.post("/predict", json={**VALID, "amenities": {k: False for k in AMENITIES}}).json()["price_crore"]
     all_ = client.post("/predict", json={**VALID, "amenities": {k: True for k in AMENITIES}}).json()["price_crore"]
     assert none != all_
 

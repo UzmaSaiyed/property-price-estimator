@@ -18,7 +18,6 @@ function Field({ id, label, required, error, children }) {
 export default function PredictForm({ options, optionsFailed, form, errors, formError, loading, moreOpen, onMoreToggle, onFieldChange, onAmenityChange, onSubmit }) {
   const ready = Boolean(options)
 
-  const tickedCount = Object.values(form.amenities).filter(Boolean).length
   const bind = (name) => ({
     id: name,
     name,
@@ -75,6 +74,24 @@ export default function PredictForm({ options, optionsFailed, form, errors, form
         </Field>
       </div>
 
+      <fieldset className="amenities" disabled={!ready}>
+        <legend>Amenities</legend>
+        <p className="muted small amenities-note">Typical amenities for this locality are pre-selected. Please check them.</p>
+        <div className="amenity-grid">
+          {options?.amenities.map(({ key, label }) => (
+            <label key={key} className="checkbox">
+              <input
+                type="checkbox"
+                checked={Boolean(form.amenities[key])}
+                onChange={(event) => onAmenityChange(key, event.target.checked)}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        {errors.amenities && <p className="field-error">{errors.amenities}</p>}
+      </fieldset>
+
       <details className="more-details" open={moreOpen} onToggle={(event) => onMoreToggle(event.currentTarget.open)}>
         <summary>
           More details
@@ -106,25 +123,6 @@ export default function PredictForm({ options, optionsFailed, form, errors, form
             </Field>
           </div>
 
-          <fieldset className="amenities">
-            <legend>
-              Amenities
-              <span className="muted small"> · {tickedCount ? `${tickedCount} selected` : 'unticked ones count as absent'}</span>
-            </legend>
-            <div className="amenity-grid">
-              {options?.amenities.map(({ key, label }) => (
-                <label key={key} className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(form.amenities[key])}
-                    onChange={(event) => onAmenityChange(key, event.target.checked)}
-                  />
-                  {label}
-                </label>
-              ))}
-            </div>
-            {errors.amenities && <p className="field-error">{errors.amenities}</p>}
-          </fieldset>
         </div>
       </details>
 

@@ -39,8 +39,8 @@ Start the API from the project root:
 uvicorn backend.main:app --reload
 ```
 
-- `GET /options` returns the choices for the form: localities, area types, property ages, facings and amenities.
-- `POST /predict` returns the price in crore, a low–high range, 5 similar listings, and a `low_confidence` flag.
+- `GET /options` returns the choices for the form: localities, area types, property ages, facings and amenities. It also returns the typical amenities for each locality (those in over 50% of its listings; city-wide figures for localities with fewer than 10 listings).
+- `POST /predict` returns the price in crore, a low–high range, 5 similar listings, and a `low_confidence` flag. Amenities that aren't sent are set to the locality's typical values and listed in `assumed_amenities`.
 - Interactive docs: http://127.0.0.1:8000/docs
 
 CORS allows the React dev server on ports 5173 and 3000. To allow other origins, set `CORS_ORIGINS` (comma-separated).

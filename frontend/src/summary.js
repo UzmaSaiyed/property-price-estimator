@@ -14,7 +14,9 @@ export function clientSummary(payload, result, amenityLabels) {
   ].filter(Boolean)
   if (extras.length) lines.push(`• ${extras.join(' · ')}`)
 
-  const amenities = Object.keys(p.amenities || {}).map((key) => amenityLabels[key] || key)
+  const amenities = Object.keys(p.amenities || {})
+    .filter((key) => p.amenities[key])
+    .map((key) => amenityLabels[key] || key)
   if (amenities.length) lines.push(`• Amenities: ${amenities.join(', ')}`)
 
   const { low_crore, high_crore } = result.price_range

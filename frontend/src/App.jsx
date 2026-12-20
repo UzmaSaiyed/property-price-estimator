@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ApiError, getOptions, predictPrice } from './api.js'
-import { EMPTY_FORM, MORE_DETAIL_FIELDS, buildPayload, validate } from './form.js'
+import { EMPTY_FORM, MORE_DETAIL_FIELDS, amenityDefaults, buildPayload, validate } from './form.js'
 import PredictForm from './components/PredictForm.jsx'
 import ResultCard from './components/ResultCard.jsx'
 import SimilarFlats from './components/SimilarFlats.jsx'
@@ -19,28 +19,51 @@ const loadOptions = () =>
     (error) => ({ status: 'error', data: null, error: errorMessage(error) }),
   )
 
+// Which typical amenities apply to a locality: its own if it is in the data
+// (matched ignoring case), otherwise the city-wide ones. `key` says which set it is.
+const CITY_WIDE = '__city__'
+function typicalFor(data, locality) {
+  const query = locality.trim().toLowerCase()
+  const name = data.localities.find((l) => l.toLowerCase() === query)
+  return name
+    ? { key: name, amenities: data.typical_amenities[name] ?? data.city_typical_amenities }
+    : { key: CITY_WIDE, amenities: data.city_typical_amenities }
+}
+
 export default function App() {
   const [options, setOptions] = useState({ status: 'loading', data: null, error: null })
   const [form, setForm] = useState(EMPTY_FORM)
   const [errors, setErrors] = useState({})
   const [formError, setFormError] = useState(null)
   const [moreOpen, setMoreOpen] = useState(false)
+  // Which locality's typical amenities are currently pre-ticked (null until options load).
+  const [amenityDefaultsFor, setAmenityDefaultsFor] = useState(null)
   // payload is the request the current result was made from.
   const [prediction, setPrediction] = useState({ status: 'idle', result: null, payload: null, error: null })
 
   useEffect(() => {
     let cancelled = false
     loadOptions().then((state) => {
-      if (!cancelled) setOptions(state)
+      if (!cancelled) onOptionsLoaded(state)
     })
     return () => {
       cancelled = true
     }
   }, [])
 
+  function onOptionsLoaded(state) {
+    setOptions(state)
+    // The form is disabled until the options load, so no locality has been entered yet:
+    // start with the city-wide typical amenities.
+    if (state.data) {
+      setAmenityDefaultsFor(CITY_WIDE)
+      setForm((current) => ({ ...current, amenities: amenityDefaults(state.data.amenities, state.data.city_typical_amenities) }))
+    }
+  }
+
   function retryOptions() {
     setOptions({ status: 'loading', data: null, error: null })
-    loadOptions().then(setOptions)
+    loadOptions().then(onOptionsLoaded)
   }
 
   const amenityLabels = useMemo(
@@ -61,6 +84,16 @@ export default function App() {
   function onFieldChange(name, value) {
     setForm((current) => ({ ...current, [name]: value }))
     clearError(name)
+    // Pre-tick the typical amenities when the locality changes to a different one.
+    // Ticks the agent changed are kept while it stays the same locality.
+    if (name === 'locality' && options.data) {
+      const typical = typicalFor(options.data, value)
+      if (typical.key !== amenityDefaultsFor) {
+        setAmenityDefaultsFor(typical.key)
+        setForm((current) => ({ ...current, amenities: amenityDefaults(options.data.amenities, typical.amenities) }))
+        clearError('amenities')
+      }
+    }
     if (name === 'floor') clearError('total_floors')
     if (name === 'total_floors') clearError('floor')
   }

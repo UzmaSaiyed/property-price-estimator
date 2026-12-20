@@ -21,6 +21,12 @@ if str(PROJECT_ROOT) not in sys.path:
 
 N_SIMILAR = 5
 
+# An amenity is "typical" for a locality when more than TYPICAL_SHARE of its
+# listings have it. Localities with fewer than TYPICAL_MIN_LISTINGS listings
+# (or not in the data) use the city-wide figures instead.
+TYPICAL_SHARE = 0.5
+TYPICAL_MIN_LISTINGS = 10
+
 
 class PricePredictor:
     def __init__(self, model_path=MODEL_PATH, metrics_path=METRICS_PATH, data_path=DATA_PATH):
@@ -39,6 +45,28 @@ class PricePredictor:
         self.locality_counts = self.listings["locality"].value_counts()
         # Lower-cased name -> name as written in the data, so "andheri west" matches.
         self._locality_lookup = {name.lower(): name for name in self.locality_counts.index}
+        self._compute_typical_amenities()
+
+    def _compute_typical_amenities(self):
+        columns = ["amenity_" + key for key in AMENITIES]
+
+        def typical(shares):
+            return [key for key, column in zip(AMENITIES, columns) if shares[column] > TYPICAL_SHARE]
+
+        self.city_typical_amenities = typical(self.listings[columns].mean())
+        by_locality = self.listings.groupby("locality")[columns].mean()
+        self.typical_amenities = {
+            locality: (
+                typical(shares)
+                if self.locality_counts[locality] >= TYPICAL_MIN_LISTINGS
+                else list(self.city_typical_amenities)
+            )
+            for locality, shares in by_locality.iterrows()
+        }
+
+    def typical_for(self, locality):
+        """Typical amenity keys for a locality as written in the data; city-wide if unknown."""
+        return self.typical_amenities.get(locality, self.city_typical_amenities)
 
     def _check_features(self):
         """Fail at startup if the model expects columns this API doesn't send."""
@@ -74,6 +102,7 @@ class PricePredictor:
     def predict(self, request: PredictRequest):
         locality, listings = self.match_locality(request.locality)
 
+        typical = set(self.typical_for(locality))
         assumed_amenities = []
         row = {
             "locality": locality,
@@ -92,7 +121,7 @@ class PricePredictor:
             value = getattr(request.amenities, key)
             if value is None:
                 assumed_amenities.append(key)
-                value = False
+                value = key in typical
             row["amenity_" + key] = int(value)
 
         X = pd.DataFrame([row])[self.features]
