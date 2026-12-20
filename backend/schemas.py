@@ -147,3 +147,33 @@ class OptionsResponse(BaseModel):
                     "(city-wide figures for localities with fewer than 10 listings)."
     )
     city_typical_amenities: list[str] = Field(description="Typical amenities for localities not in the data.")
+
+
+# ---------- Chat ----------
+
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    messages: list[ChatMessage] = Field(min_length=1, max_length=40)
+    form_estimate: Optional[PredictRequest] = Field(
+        default=None,
+        description="The form's inputs for the estimate on screen, if any. The price is recalculated, never trusted.",
+    )
+
+    @model_validator(mode="after")
+    def last_message_from_user(self):
+        if self.messages[-1].role != "user":
+            raise ValueError("the last message must be from the user")
+        return self
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    tools_used: list[str] = Field(description="Tools the assistant called for this reply.")

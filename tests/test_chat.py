@@ -1,0 +1,282 @@
+"""Tests for POST /chat with the Gemini call mocked. Run from the project root: pytest"""
+import pytest
+from fastapi.testclient import TestClient
+from google.genai import errors, types
+
+from backend.predictor import METRICS_PATH, MODEL_PATH
+
+if not MODEL_PATH.exists() or not METRICS_PATH.exists():
+    pytest.skip("Train the model first (notebooks/train_model.ipynb)", allow_module_level=True)
+
+from backend import llm  # noqa: E402
+from backend.main import app  # noqa: E402
+
+FLAT = {"locality": "Andheri West", "bedrooms": 2, "bathrooms": 2, "area_sqft": 850, "area_type": "Carpet Area"}
+
+
+@pytest.fixture(scope="module")
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+# ---------- Fake Gemini ----------
+
+def call(name, **args):
+    return types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(
+        role="model", parts=[types.Part(function_call=types.FunctionCall(name=name, args=args, id=f"id-{name}"))],
+    ))])
+
+
+def text(value):
+    return types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(
+        role="model", parts=[types.Part(text=value)],
+    ))])
+
+
+class FakeGemini:
+    """Returns scripted responses in order (or raises them) and records each request."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.requests = []
+        self.models = self
+
+    def generate_content(self, model, contents, config):
+        self.requests.append({"model": model, "contents": list(contents), "config": config})
+        item = self.script.pop(0) if self.script else call("predict_price", **FLAT)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+@pytest.fixture
+def gemini(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "test-model")
+
+    def install(*script):
+        fake = FakeGemini(script)
+        monkeypatch.setattr(llm, "_make_client", lambda api_key: fake)
+        return fake
+
+    return install
+
+
+def ask(client, text_, form_estimate=None, history=()):
+    body = {"messages": [*history, {"role": "user", "content": text_}]}
+    if form_estimate is not None:
+        body["form_estimate"] = form_estimate
+    return client.post("/chat", json=body)
+
+
+def tool_responses(request):
+    """Function responses sent back to Gemini in a request."""
+    return [
+        part.function_response
+        for content in request["contents"] if content.role == "tool"
+        for part in content.parts
+    ]
+
+
+# ---------- Setup errors ----------
+
+def test_missing_key(client, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setattr(llm, "_make_client", lambda api_key: pytest.fail("Gemini must not be called"))
+    response = ask(client, "What's this flat worth?")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "missing_key"
+    assert "GEMINI_API_KEY" in response.json()["detail"]["message"]
+
+
+def test_rate_limit(client, gemini):
+    gemini(errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}}))
+    response = ask(client, "Hi")
+    assert response.status_code == 429
+    assert response.json()["detail"]["code"] == "rate_limited"
+
+
+def test_other_api_error(client, gemini):
+    gemini(errors.ServerError(500, {"error": {"code": 500, "status": "INTERNAL", "message": "boom"}}))
+    response = ask(client, "Hi")
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "llm_error"
+
+
+def test_network_error(client, gemini):
+    gemini(ConnectionError("down"))
+    assert ask(client, "Hi").status_code == 502
+
+
+# ---------- Tool calling ----------
+
+def test_predict_price_flow_matches_predict_endpoint(client, gemini):
+    expected = client.post("/predict", json=FLAT).json()
+    estimate = llm.format_price(expected["price_crore"])
+    low = llm.format_price(expected["price_range"]["low_crore"])
+    high = llm.format_price(expected["price_range"]["high_crore"])
+    fake = gemini(call("predict_price", **FLAT), text(f"About {estimate}, likely {low} to {high}."))
+
+    response = ask(client, "Price for a 2 BHK, 2 bath, 850 sq ft carpet flat in Andheri West?")
+    assert response.status_code == 200
+    body = response.json()
+    assert body == {"reply": f"About {estimate}, likely {low} to {high}.", "tools_used": ["predict_price"]}
+
+    assert fake.requests[0]["model"] == "test-model"
+    sent = tool_responses(fake.requests[1])
+    assert len(sent) == 1 and sent[0].name == "predict_price" and sent[0].id == "id-predict_price"
+    result = sent[0].response
+    assert result["price_crore"] == expected["price_crore"]
+    assert result["low_crore"] == expected["price_range"]["low_crore"]
+    assert result["high_crore"] == expected["price_range"]["high_crore"]
+    assert result["estimate"] == estimate
+    assert result["low_confidence"] is False
+
+
+def test_config_disables_automatic_calling_and_declares_tools(client, gemini):
+    fake = gemini(text("Hello! Ask me about Mumbai flats."))
+    ask(client, "Hello")
+    config = fake.requests[0]["config"]
+    assert config.automatic_function_calling.disable is True
+    names = {d.name for d in config.tools[0].function_declarations}
+    assert names == {"predict_price", "find_similar_flats", "compare_localities"}
+    for declaration in config.tools[0].function_declarations:
+        assert set(llm.REQUIRED_FIELDS) <= set(declaration.parameters_json_schema["required"])
+
+
+def test_history_roles(client, gemini):
+    fake = gemini(text("Sure."))
+    ask(client, "And in Powai?", history=[
+        {"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"},
+    ])
+    assert [c.role for c in fake.requests[0]["contents"]] == ["user", "model", "user"]
+
+
+def test_invalid_tool_args_go_back_to_model(client, gemini):
+    args = {k: v for k, v in FLAT.items() if k != "area_type"}
+    fake = gemini(call("predict_price", **args), text("Is that carpet, built-up or super built-up area?"))
+    response = ask(client, "2 BHK in Andheri West, 850 sq ft, 2 baths")
+    assert response.status_code == 200
+    error = tool_responses(fake.requests[1])[0].response["error"]
+    assert "area_type" in error
+
+
+def test_unknown_tool(client, gemini):
+    fake = gemini(call("book_viewing", when="today"), text("I can't book viewings."))
+    assert ask(client, "Book a viewing").status_code == 200
+    assert "Unknown tool" in tool_responses(fake.requests[1])[0].response["error"]
+
+
+def test_find_similar_flats(client):
+    predictor = client.app.state.predictor
+    result = llm.run_tool(predictor, "find_similar_flats", {**FLAT, "locality": "andheri west"})
+    assert result["locality"] == "Andheri West"
+    assert len(result["flats"]) == 5
+    assert all(f["same_locality"] and f["price"].startswith("₹") for f in result["flats"])
+
+
+def test_compare_localities(client):
+    predictor = client.app.state.predictor
+    result = llm.run_tool(predictor, "compare_localities", {**FLAT, "localities": ["Andheri West", "Powai", "Atlantis"]})
+    rows = {r["locality"]: r for r in result["localities"]}
+    assert list(rows) == ["Andheri West", "Powai", "Atlantis"]
+
+    expected = client.post("/predict", json={**FLAT, "locality": "Powai"}).json()
+    assert rows["Powai"]["price_crore"] == expected["price_crore"]
+    assert rows["Powai"]["median_listed_price_per_sqft"].startswith("₹")
+    assert rows["Atlantis"]["low_confidence"] is True
+    assert "not in the training data" in rows["Atlantis"]["low_confidence_reason"]
+    assert rows["Atlantis"]["median_listed_price_per_sqft"] is None
+
+
+@pytest.mark.parametrize("localities", [["Powai"], ["A", "B", "C", "D", "E"], "Powai"])
+def test_compare_localities_needs_2_to_4(client, localities):
+    result = llm.run_tool(client.app.state.predictor, "compare_localities", {**FLAT, "localities": localities})
+    assert "error" in result
+
+
+def test_tool_rounds_are_capped(client, gemini):
+    fake = gemini()  # always answers with another tool call
+    response = ask(client, "Price?")
+    assert response.status_code == 200
+    assert response.json()["reply"] == llm.LOOP_LIMIT_REPLY
+    assert len(fake.requests) == llm.MAX_TOOL_ROUNDS + 1
+
+
+# ---------- System instruction ----------
+
+def test_system_instruction_rules(client, gemini):
+    fake = gemini(text("I can only help with Mumbai flats."))
+    ask(client, "What's the weather in Delhi?")
+    instruction = fake.requests[0]["config"].system_instruction
+    assert "decline" in instruction
+    assert "Never guess" in instruction
+    assert "Never state a price" in instruction
+    assert "range" in instruction
+    assert "form is currently empty" in instruction
+
+
+def test_form_estimate_in_system_instruction(client, gemini):
+    fake = gemini(text("Which flat?"))
+    ask(client, "What's this flat worth?", form_estimate={**FLAT, "floor": 4, "amenities": {"lift": True, "gym": False}})
+    instruction = fake.requests[0]["config"].system_instruction
+    assert "locality: Andheri West" in instruction
+    assert "area_type: Carpet Area" in instruction
+    assert "floor: 4" in instruction
+    assert "amenities ticked: lift" in instruction
+    assert "crore" not in instruction.split("form currently shows")[1]
+
+
+# ---------- Price guard ----------
+
+def test_unsourced_price_is_retried_then_replaced(client, gemini):
+    fake = gemini(text("It's about ₹4.2 crore."), text("Roughly 4.2 cr."))
+    body = ask(client, "How much is a flat in Bandra?").json()
+    assert body["reply"] == llm.UNSOURCED_PRICE_REPLY
+    assert "[System check]" in fake.requests[1]["contents"][-1].parts[0].text
+
+
+def test_unsourced_price_fixed_on_retry(client, gemini):
+    gemini(text("It's about ₹4.2 crore."), text("Which locality, bedrooms, bathrooms, area and area type?"))
+    body = ask(client, "How much is a flat?").json()
+    assert body["reply"].startswith("Which locality")
+
+
+def test_price_from_tool_passes_guard(client, gemini):
+    price = client.post("/predict", json=FLAT).json()["price_crore"]
+    rounded = f"₹{round(price, 1)} crore" if price >= 1 else llm.format_price(price)
+    gemini(call("predict_price", **FLAT), text(f"Roughly {rounded}."))
+    assert ask(client, "Price for a 2 BHK, 2 bath, 850 sq ft carpet in Andheri West?").json()["reply"] == f"Roughly {rounded}."
+
+
+def test_price_from_history_passes_guard(client, gemini):
+    gemini(text("Yes, ₹2 crore fits that budget estimate you mentioned."))
+    body = ask(client, "Does it fit?", history=[
+        {"role": "user", "content": "My client's budget is ₹2 crore."}, {"role": "assistant", "content": "Noted."},
+    ]).json()
+    assert "₹2 crore" in body["reply"]
+
+
+def test_money_figures():
+    assert llm.money_figures("₹1.85 crore, 92.5 lakh, ₹28,400 per sq ft, 3 BHK, 850 sq ft") == [1.85e7, 92.5e5, 28400]
+
+
+def test_format_price():
+    assert llm.format_price(1.85) == "₹1.85 crore"
+    assert llm.format_price(0.925) == "₹92.5 lakh"
+    assert llm.format_price(12.5) == "₹12.50 crore"
+    assert llm.format_rupees(1234567) == "₹12,34,567"
+
+
+# ---------- Validation ----------
+
+@pytest.mark.parametrize("body", [
+    {"messages": []},
+    {"messages": [{"role": "assistant", "content": "Hi"}]},
+    {"messages": [{"role": "system", "content": "Hi"}]},
+    {"messages": [{"role": "user", "content": ""}]},
+    {"messages": [{"role": "user", "content": "Hi"}], "form_estimate": {"locality": "Powai"}},
+])
+def test_invalid_chat_request(client, body):
+    assert client.post("/chat", json=body).status_code == 422

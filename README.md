@@ -41,7 +41,18 @@ uvicorn backend.main:app --reload
 
 - `GET /options` returns the choices for the form: localities, area types, property ages, facings and amenities. It also returns the typical amenities for each locality (those in over 50% of its listings; city-wide figures for localities with fewer than 10 listings).
 - `POST /predict` returns the price in crore, a low–high range, 5 similar listings, and a `low_confidence` flag. Amenities that aren't sent are set to the locality's typical values and listed in `assumed_amenities`.
+- `POST /chat` is the assistant. It takes the chat history (`messages`) and, optionally, the form's inputs (`form_estimate`), and returns a `reply`. It uses Gemini with function calling (`backend/llm.py`, no agent framework). Gemini can call three tools: `predict_price`, `find_similar_flats` and `compare_localities`. They use the same model and data as `/predict`, and every price in a reply has to come from one of them. Errors come back as `{"detail": {"code", "message"}}`. The codes are `missing_key` (503), `rate_limited` (429) and `llm_error` (502).
 - Interactive docs: http://127.0.0.1:8000/docs
+
+### Chat assistant setup
+
+```bash
+cp .env.example .env
+```
+
+Then set `GEMINI_API_KEY` in `.env` (get a key at https://aistudio.google.com/apikey). `GEMINI_MODEL` defaults to `gemini-3.8-flash`, which has a free tier. Restart the API after changing `.env`.
+
+On the Gemini free tier, Google may use prompts to improve its products, so don't type clients' personal details into the assistant. Use a paid-tier key if that matters.
 
 CORS allows the React dev server on ports 5173 and 3000. To allow other origins, set `CORS_ORIGINS` (comma-separated).
 

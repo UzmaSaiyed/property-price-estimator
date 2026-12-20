@@ -9,3 +9,7 @@ pandas
 joblib
 fastapi
 uvicorn[standard]
+
+# Chat assistant (backend/llm.py)
+google-genai
+python-dotenv

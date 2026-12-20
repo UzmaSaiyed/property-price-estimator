@@ -221,7 +221,7 @@ export default function App() {
           )}
         </div>
 
-        <ChatPanel />
+        <ChatPanel formEstimate={prediction.status === 'success' && !stale ? prediction.payload : null} />
       </main>
     </div>
   )

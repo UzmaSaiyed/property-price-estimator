@@ -8,11 +8,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from backend import llm
 
 from backend.predictor import PricePredictor
 from backend.schemas import (
     AMENITIES, AREA_TYPES, FACINGS, PROPERTY_AGES,
-    OptionsResponse, PredictRequest, PredictResponse,
+    ChatRequest, ChatResponse, OptionsResponse, PredictRequest, PredictResponse,
 )
 
 # React dev servers: Vite (5173) and Create React App (3000).
@@ -68,3 +71,12 @@ def options(request: Request):
 def predict(body: PredictRequest, request: Request):
     """Predicted price in crore, a likely range, and 5 similar listings."""
     return request.app.state.predictor.predict(body)
+
+
+@app.post("/chat", response_model=ChatResponse, responses={429: {}, 502: {}, 503: {}})
+def chat(body: ChatRequest, request: Request):
+    """Assistant reply to the last user message. Prices come only from the model's tools."""
+    try:
+        return llm.chat(body.messages, body.form_estimate, request.app.state.predictor)
+    except llm.ChatError as exc:
+        return JSONResponse(status_code=exc.status, content={"detail": {"code": exc.code, "message": exc.message}})
