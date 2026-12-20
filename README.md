@@ -47,6 +47,17 @@ CORS allows the React dev server on ports 5173 and 3000. To allow other origins,
 
 Run the tests with `pytest`.
 
+### Frontend
+
+A React (Vite) page for estate agents, in `frontend/`. Start the API first, then:
+
+```bash
+cd frontend
+cp .env.example .env   # sets VITE_API_URL=http://localhost:8000
+npm install
+npm run dev            # http://localhost:5173
+```
+
 ## License
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE).
