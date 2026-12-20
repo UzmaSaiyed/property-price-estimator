@@ -51,9 +51,18 @@ class FakeGemini:
 
 
 @pytest.fixture
-def gemini(monkeypatch):
+def sleeps(monkeypatch):
+    """Backoff delays requested by the retry code; nothing actually sleeps."""
+    delays = []
+    monkeypatch.setattr(llm, "_sleep", delays.append)
+    return delays
+
+
+@pytest.fixture
+def gemini(monkeypatch, sleeps):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setenv("GEMINI_MODEL", "test-model")
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
 
     def install(*script):
         fake = FakeGemini(script)
@@ -102,6 +111,95 @@ def test_other_api_error(client, gemini):
     response = ask(client, "Hi")
     assert response.status_code == 502
     assert response.json()["detail"]["code"] == "llm_error"
+
+
+def unavailable():
+    return errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "The model is overloaded."}})
+
+
+def models_called(fake):
+    return [r["model"] for r in fake.requests]
+
+
+def test_503_is_retried_with_backoff(client, gemini, sleeps):
+    fake = gemini(unavailable(), unavailable(), text("Hello!"))
+    response = ask(client, "Hi")
+    assert response.status_code == 200
+    assert response.json()["reply"] == "Hello!"
+    assert models_called(fake) == ["test-model"] * 3
+    assert len(sleeps) == 2
+    assert sleeps[0] < sleeps[1]
+
+
+def test_backoff_is_exponential_with_jitter(monkeypatch):
+    monkeypatch.setattr(llm.random, "uniform", lambda low, high: high)
+    top = [llm.backoff_delay(n) for n in range(3)]
+    monkeypatch.setattr(llm.random, "uniform", lambda low, high: low)
+    bottom = [llm.backoff_delay(n) for n in range(3)]
+    base = llm.BACKOFF_BASE_SECONDS
+    assert top == [base, base * 2, base * 4]
+    assert bottom == [base / 2, base, base * 2]
+    assert llm.backoff_delay(20) <= llm.BACKOFF_MAX_SECONDS
+
+
+def test_503_retries_then_fallback_model(client, gemini, sleeps, monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
+    fake = gemini(*[unavailable()] * 4, text("Hello from the backup."))
+    response = ask(client, "Hi")
+    assert response.status_code == 200
+    assert response.json()["reply"] == "Hello from the backup."
+    assert models_called(fake) == ["test-model"] * 4 + ["backup-model"]
+    assert len(sleeps) == 3
+
+
+def test_fallback_is_kept_for_the_rest_of_the_turn(client, gemini, monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
+    price = client.post("/predict", json=FLAT).json()["price_crore"]
+    fake = gemini(*[unavailable()] * 4, call("predict_price", **FLAT), text(f"About {llm.format_price(price)}."))
+    assert ask(client, "Price for a 2 BHK, 2 bath, 850 sq ft carpet in Andheri West?").status_code == 200
+    assert models_called(fake) == ["test-model"] * 4 + ["backup-model"] * 2
+
+
+def test_both_models_unavailable(client, gemini, sleeps, monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
+    fake = gemini(*[unavailable()] * 8)
+    response = ask(client, "Hi")
+    assert response.status_code == 503
+    assert response.json()["detail"] == {"code": "busy", "message": "The assistant is busy, please try again in a minute."}
+    assert models_called(fake) == ["test-model"] * 4 + ["backup-model"] * 4
+    assert len(sleeps) == 6
+
+
+def test_unavailable_without_fallback(client, gemini):
+    fake = gemini(*[unavailable()] * 4)
+    response = ask(client, "Hi")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "busy"
+    assert len(fake.requests) == 4
+
+
+def test_other_errors_are_not_retried(client, gemini, sleeps, monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
+    fake = gemini(errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}}))
+    assert ask(client, "Hi").status_code == 429
+    assert len(fake.requests) == 1
+    assert sleeps == []
+
+
+def test_logs_gemini_status_but_not_key(client, gemini, monkeypatch, caplog):
+    key = "AIza-secret-test-key"
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
+    leaky = errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": f"Overloaded for key {key}"}})
+    gemini(leaky, *[unavailable()] * 7)
+    with caplog.at_level("WARNING", logger="backend.llm"):
+        ask(client, "Hi")
+    log = caplog.text
+    assert "503 UNAVAILABLE: The model is overloaded." in log
+    assert "test-model" in log and "backup-model" in log
+    assert "switching to fallback" in log
+    assert key not in log
+    assert "[redacted]" in log
 
 
 def test_network_error(client, gemini):

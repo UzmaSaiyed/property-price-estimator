@@ -3,13 +3,17 @@
 All LLM code lives here. The key and model come from the project's .env:
     GEMINI_API_KEY=...
     GEMINI_MODEL=gemini-3.8-flash
+    GEMINI_FALLBACK_MODEL=gemini-3.6-flash   (optional, used when the main model stays unavailable)
 
 Every price the assistant states must come from one of the tools below, which
 reuse the same PricePredictor as POST /predict.
 """
 import json
+import logging
 import os
+import random
 import re
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -22,7 +26,16 @@ from backend.schemas import AREA_TYPES, FACINGS, PROPERTY_AGES, PredictRequest
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_MODEL = "gemini-3.8-flash"
+
+# Gemini returns 503 when a model is overloaded. Each model gets RETRIES_ON_503 retries
+# with exponential backoff and jitter, then GEMINI_FALLBACK_MODEL (if set) is tried.
+RETRIES_ON_503 = 3
+BACKOFF_BASE_SECONDS = 0.5
+BACKOFF_MAX_SECONDS = 4
+_sleep = time.sleep  # replaced in tests
 MAX_TOOL_ROUNDS = 5
 TEMPERATURE = 0.2
 
@@ -34,6 +47,7 @@ UNSOURCED_PRICE_REPLY = (
     "bathrooms, area and area type (carpet, built-up or super built-up), and I'll get an estimate."
 )
 EMPTY_REPLY = "Sorry, I didn't get a reply. Please try again."
+BUSY_MESSAGE = "The assistant is busy, please try again in a minute."
 
 
 class ChatError(Exception):
@@ -311,21 +325,91 @@ def _to_contents(messages):
     ]
 
 
-def _generate(client, model, contents, config):
+class _Unavailable(Exception):
+    """The model answered 503 on every attempt."""
+
+
+def backoff_delay(retry):
+    """Seconds to wait before retry number `retry` (0, 1, 2, ...): exponential, with jitter.
+
+    Half the delay is fixed and half random ("equal jitter"), so delays still grow
+    while retries from many requests don't line up.
+    """
+    ceiling = min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * 2 ** retry)
+    return ceiling / 2 + random.uniform(0, ceiling / 2)
+
+
+def _redact(text, api_key):
+    """Error text with the API key removed, in case an error ever echoes it."""
+    text = str(text)
+    return text.replace(api_key, "[redacted]") if api_key else text
+
+
+def _log_api_error(level, model, exc, api_key, note=""):
+    logger.log(
+        level, "Gemini %s returned %s %s: %s%s",
+        model, exc.code, exc.status or "", _redact(exc.message, api_key), note,
+    )
+
+
+def _generate_once(client, model, contents, config, api_key):
     try:
         return client.models.generate_content(model=model, contents=contents, config=config)
     except errors.APIError as exc:
+        if exc.code == 503:
+            raise _Unavailable() from exc
+        _log_api_error(logging.WARNING, model, exc, api_key)
         if exc.code == 429:
             raise ChatError(
                 "rate_limited",
                 "The assistant has hit its usage limit. Wait a minute and try again.",
                 429,
             ) from exc
-        if exc.code in (401, 403) or (exc.code == 400 and "API key" in str(exc)):
+        if exc.code in (401, 403) or (exc.code == 400 and "API key" in str(exc.message)):
             raise ChatError("bad_key", "The Gemini API key was rejected. Check GEMINI_API_KEY in .env.", 503) from exc
         raise ChatError("llm_error", f"The assistant service returned an error ({exc.code}). Try again.", 502) from exc
     except Exception as exc:  # network failures, timeouts
+        logger.warning("Gemini %s request failed: %s: %s", model, type(exc).__name__, _redact(exc, api_key))
         raise ChatError("llm_error", "Couldn't reach the assistant service. Try again.", 502) from exc
+
+
+def _generate_with_retry(client, model, contents, config, api_key):
+    """One model call, retrying 503s with backoff. Raises _Unavailable if every attempt got 503."""
+    attempts = RETRIES_ON_503 + 1
+    for attempt in range(attempts):
+        try:
+            return _generate_once(client, model, contents, config, api_key)
+        except _Unavailable as unavailable:
+            exc = unavailable.__cause__
+            if attempt < RETRIES_ON_503:
+                delay = backoff_delay(attempt)
+                _log_api_error(logging.WARNING, model, exc, api_key,
+                               f" (attempt {attempt + 1} of {attempts}, retrying in {delay:.1f}s)")
+                _sleep(delay)
+            else:
+                _log_api_error(logging.ERROR, model, exc, api_key, f" (attempt {attempts} of {attempts}, giving up)")
+    raise _Unavailable()
+
+
+def _model_chain():
+    """The main model, then the fallback if one is set and different."""
+    main = os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_MODEL
+    fallback = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
+    return [main, fallback] if fallback and fallback != main else [main]
+
+
+def _generate(client, models, contents, config, api_key):
+    """Call the first model in `models`. If it stays unavailable, drop it and use the next,
+    so the rest of the turn keeps using the fallback."""
+    while True:
+        try:
+            return _generate_with_retry(client, models[0], contents, config, api_key)
+        except _Unavailable:
+            if len(models) > 1:
+                logger.warning("Gemini %s unavailable; switching to fallback model %s", models[0], models[1])
+                models.pop(0)
+                continue
+            raise ChatError("busy", BUSY_MESSAGE, 503) from None
 
 
 def chat(messages, form_estimate, predictor):
@@ -337,7 +421,7 @@ def chat(messages, form_estimate, predictor):
             "The assistant isn't set up: add GEMINI_API_KEY to the project's .env and restart the backend.",
             503,
         )
-    model = os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_MODEL
+    models = _model_chain()
     client = _make_client(api_key)
     config = types.GenerateContentConfig(
         system_instruction=system_instruction(form_estimate),
@@ -354,7 +438,7 @@ def chat(messages, form_estimate, predictor):
 
     # At most MAX_TOOL_ROUNDS rounds of tool calls, a final answer and one price-guard retry.
     for _ in range(MAX_TOOL_ROUNDS + 2):
-        response = _generate(client, model, contents, config)
+        response = _generate(client, models, contents, config, api_key)
         calls = response.function_calls or []
 
         if calls:

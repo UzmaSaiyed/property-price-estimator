@@ -10,6 +10,7 @@ const EXAMPLES = [
 const ERROR_TITLES = {
   rate_limit: 'Usage limit reached.',
   config: 'Assistant not set up.',
+  busy: null, // the message says it all
 }
 
 // The model is asked for plain text; drop any stray markdown bold markers.
@@ -29,6 +30,7 @@ export default function ChatPanel({ formEstimate }) {
   const inputRef = useRef(null)
 
   const loading = status === 'loading'
+  const errorTitle = error && (error.kind in ERROR_TITLES ? ERROR_TITLES[error.kind] : 'Couldn’t get a reply.')
 
   useEffect(() => {
     const list = listRef.current
@@ -137,7 +139,8 @@ export default function ChatPanel({ formEstimate }) {
       {status === 'error' && error && (
         <div className="notice notice-error chat-error" role="alert">
           <span>
-            <strong>{ERROR_TITLES[error.kind] ?? 'Couldn’t get a reply.'}</strong> {error.message}
+            {errorTitle && <><strong>{errorTitle}</strong>{' '}</>}
+            {error.message}
           </span>
           {messages.at(-1)?.role === 'user' && (
             <button type="button" className="btn btn-secondary btn-small" onClick={() => send(messages)}>

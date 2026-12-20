@@ -7,7 +7,7 @@ const CHAT_TIMEOUT_MS = 45000
 
 export class ApiError extends Error {
   /**
-   * kind: 'offline' | 'validation' | 'server' | 'config' | 'rate_limit'
+   * kind: 'offline' | 'validation' | 'server' | 'config' | 'rate_limit' | 'busy'
    * fieldErrors: { fieldName: message } for validation errors
    */
   constructor(kind, message, fieldErrors = {}) {
@@ -54,6 +54,9 @@ async function request(path, { timeout = TIMEOUT_MS, ...options } = {}) {
 function chatError(status, { code, message }) {
   if (status === 429 || code === 'rate_limited') {
     return new ApiError('rate_limit', 'The assistant has hit its usage limit (Gemini free tier). Wait a minute and try again.')
+  }
+  if (code === 'busy') {
+    return new ApiError('busy', message || 'The assistant is busy, please try again in a minute.')
   }
   if (code === 'missing_key') {
     return new ApiError('config', "The assistant isn't set up: add GEMINI_API_KEY to the project's .env file and restart the backend.")
