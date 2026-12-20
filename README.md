@@ -1,74 +1,144 @@
-# Property Price Predictor
+# Mumbai Flat Price Estimator
 
-A machine learning project that predicts property prices from features such as location, size and amenities.
+Estimates the asking price of a residential flat in Mumbai from its locality, size and amenities.
 
-## Project structure
+**Live app:** https://property-price-predictor-mumbai.vercel.app
+(The first load can take about a minute while the server wakes up.)
+
+## Screenshots
+
+**Form and estimate**
+
+![Form and price estimate](docs/estimate.png)
+
+**Similar listings**
+
+![Similar listings table](docs/similar.png)
+
+**Assistant**
+
+![Chat assistant](docs/chatbot.png)
+
+## Business problem
+
+Estate agents spend time checking listings by hand to price a flat.
+
+## How this tool helps
+
+To price a flat by hand, an agent has to search property sites, open several listings, and compare their size, locality and amenities. This tool needs only one form. It shows an estimate, a price range and similar flats on one page.
+
+## Features
+
+- **Simple form:** locality (with search), bedrooms, bathrooms, area and area type. Under "More details" you can add the property age, facing, floor and total floors.
+- **Amenities filled in for you:** the locality's typical amenities are ticked for you (those in over 50% of its listings). Localities with fewer than 10 listings use city-wide figures.
+- **Estimate:** the estimated asking price, the price per sq ft, and a likely low–high range.
+- **Warnings:** shown when the model knows little about the locality, or when the size is unusual for the number of bedrooms.
+- **Similar listings:** 5 real listings closest in size, bedrooms, bathrooms and area type, from the same locality first.
+- **Copy client summary:** copies a short text summary of the estimate.
+- **Chat assistant:** ask in plain English. It can price a flat, find similar flats and compare localities.
+
+## Tools and technologies
+
+- **Model:** Python, pandas, scikit-learn, XGBoost, Jupyter (matplotlib, seaborn)
+- **Backend:** FastAPI, Uvicorn
+- **Frontend:** React, Vite
+- **Assistant:** Google Gemini (`google-genai` SDK) with function calling
+- **Tests:** pytest
+- **Hosting:** Vercel (frontend), Render (backend)
+
+AI tools were used to help build this project.
+
+## How it works
 
 ```
-property-price-predictor/
-├── data/
-│   ├── raw/          # Original, untouched datasets (not committed)
-│   └── processed/    # Cleaned / feature-engineered data (not committed)
-├── models/           # Trained model and its metrics (committed, used by the API)
-├── notebooks/        # Jupyter notebooks for exploration
-├── src/              # Source code (data prep, training, prediction)
-├── tests/            # Unit tests
-├── requirements.txt
-└── README.md
+   Browser (React)
+        |
+        |  /options, /predict, /chat
+        v
+     FastAPI  ---------------------->  Gemini (chat only)
+        |       /chat: Gemini picks a tool,     |
+        |       FastAPI runs it  <--------------+
+        v
+  XGBoost model  +  listings CSV
+  (price, range)    (similar flats)
 ```
 
-## Setup
+- The form calls `/predict`. FastAPI runs the XGBoost model and finds similar listings in the data.
+- The assistant calls `/chat`. Gemini reads the question and chooses one of three tools: `predict_price`, `find_similar_flats` or `compare_localities`. FastAPI runs the tool with the same model and data as `/predict`, and Gemini writes the reply from the result.
+- **Prices come from the model, not from Gemini.** If a reply has a price that no tool returned, Gemini is asked to fix it once. If the reply still has one, the assistant sends a set message instead.
 
-```bash
-# Create and activate a virtual environment
+## Model results
+
+Three models were compared with 5-fold cross-validation. The table below uses the **society split**: all listings from one building are in the same fold, so the model is always tested on buildings it has never seen. This matches real use. Scores are averages over the 5 folds.
+
+| Model | MAE (crore) | R² | Median % error |
+|---|---|---|---|
+| Linear Regression | 1.18 | 0.54 | 16.2% |
+| Random Forest | 1.11 | 0.78 | 18.6% |
+| **XGBoost** | **0.92** | **0.84** | **14.6%** |
+
+**Why XGBoost:** the rule was to pick the model with the lowest MAE on the society split, and XGBoost had it. It also had the best R² and median % error.
+
+**Price range:** the range comes from the model's errors on unseen buildings (the 10th and 90th percentiles). Low = estimate × 0.74 and high = estimate × 1.33. In testing, 79.6% of real prices fell inside the range.
+
+The training steps and charts are in `notebooks/train_model.ipynb`. All scores are in `models/metrics.json`.
+
+## Run it locally (Windows)
+
+You need Python and Node.js. Run these commands from the project folder in PowerShell.
+
+**1. Backend**
+
+```powershell
 python -m venv .venv
-.venv\Scripts\activate        # Windows
-# source .venv/bin/activate   # macOS / Linux
-
-# Install dependencies
+.venv\Scripts\activate
 pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-## Usage
+Open `.env` and set your own values:
 
-Train the model by running `notebooks/train_model.ipynb`. This writes `models/price_model.joblib` and `models/metrics.json`.
+```
+GEMINI_API_KEY=your-key-here          # needed only for the chat assistant
+GEMINI_MODEL=gemini-3.1-flash-lite    # optional
+GEMINI_FALLBACK_MODEL=gemini-3.8-flash   # optional
+```
 
-Start the API from the project root:
+You can get a key at https://aistudio.google.com/apikey. The form works without a key. Only the assistant needs one.
 
-```bash
+Start the API:
+
+```powershell
 uvicorn backend.main:app --reload
 ```
 
-- `GET /options` returns the choices for the form: localities, area types, property ages, facings and amenities. It also returns the typical amenities for each locality (those in over 50% of its listings; city-wide figures for localities with fewer than 10 listings).
-- `POST /predict` returns the price in crore, a low–high range, 5 similar listings, and a `low_confidence` flag. Amenities that aren't sent are set to the locality's typical values and listed in `assumed_amenities`.
-- `POST /chat` is the assistant. It takes the chat history (`messages`) and, optionally, the form's inputs (`form_estimate`), and returns a `reply`. It uses Gemini with function calling (`backend/llm.py`, no agent framework). Gemini can call three tools: `predict_price`, `find_similar_flats` and `compare_localities`. They use the same model and data as `/predict`, and every price in a reply has to come from one of them. Errors come back as `{"detail": {"code", "message"}}`. The codes are `missing_key` (503), `busy` (503), `rate_limited` (429) and `llm_error` (502).
-- Interactive docs: http://127.0.0.1:8000/docs
+The API runs at http://127.0.0.1:8000, and the API docs are at http://127.0.0.1:8000/docs.
 
-### Chat assistant setup
+**2. Frontend** (in a second terminal)
 
-```bash
-cp .env.example .env
-```
-
-Then set `GEMINI_API_KEY` in `.env` (get a key at https://aistudio.google.com/apikey). `GEMINI_MODEL` defaults to `gemini-3.8-flash`, which has a free tier. Each Gemini call times out after 12 seconds, and the SDK's own retries are off. If the main model answers 503 (overloaded), it is retried once after a short backoff with jitter. If it still fails, or if it times out, `GEMINI_FALLBACK_MODEL` takes over for the rest of the request, if it is set. If neither model answers, or the whole `/chat` request reaches 45 seconds, the assistant says it is busy. Every attempt is logged with the model, the result and the time taken. Restart the API after changing `.env`.
-
-On the Gemini free tier, Google may use prompts to improve its products, so don't type clients' personal details into the assistant. Use a paid-tier key if that matters.
-
-CORS allows requests from any website, without credentials. `/chat` is limited to 10 messages a minute and 200 a day, counted across all users together; over the limit it answers 429. The counts are kept in memory, so they reset when the server restarts.
-
-Run the tests with `pytest`.
-
-### Frontend
-
-A React (Vite) page for estate agents, in `frontend/`. Start the API first, then:
-
-```bash
+```powershell
 cd frontend
-cp .env.example .env   # sets VITE_API_URL=http://localhost:8000
+Copy-Item .env.example .env    # sets VITE_API_URL=http://localhost:8000
 npm install
-npm run dev            # http://localhost:5173
+npm run dev
 ```
+
+Open http://localhost:5173.
+
+**Tests:** run `pytest` from the project folder.
+**Retrain the model:** run `notebooks/train_model.ipynb`. It writes `models/price_model.joblib` and `models/metrics.json`.
+
+## Limitations
+
+- Prices are **asking prices** from listings posted in **late 2025**. They are not sale prices or valuations.
+- The model learned from only **1,972 flats**.
+- It covers **Mumbai only**. Localities with fewer than 10 listings are grouped as "other", so their estimates are less reliable.
+- The price range is wide: about 26% below to 33% above the estimate.
+
+## Data credit
+
+The data comes from [mumbai-flat-real-estate-intelligence](https://github.com/vikasmaurya9769/mumbai-flat-real-estate-intelligence) by vikasmaurya9769. It was originally collected from 99acres.
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE).
+This project uses the MIT License. See [LICENSE](LICENSE).
