@@ -2,8 +2,9 @@
 export const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
 
 const TIMEOUT_MS = 15000
-// The assistant may call several tools before answering, so it gets longer.
-const CHAT_TIMEOUT_MS = 45000
+// The assistant may call several tools, and the backend gives /chat up to 45 s
+// (including a switch to the fallback model), so the browser waits longer than that.
+const CHAT_TIMEOUT_MS = 60000
 
 export class ApiError extends Error {
   /**

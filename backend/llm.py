@@ -3,7 +3,7 @@
 All LLM code lives here. The key and model come from the project's .env:
     GEMINI_API_KEY=...
     GEMINI_MODEL=gemini-3.8-flash
-    GEMINI_FALLBACK_MODEL=gemini-3.6-flash   (optional, used when the main model stays unavailable)
+    GEMINI_FALLBACK_MODEL=gemini-3.6-flash   (optional, used when the main model is unavailable)
 
 Every price the assistant states must come from one of the tools below, which
 reuse the same PricePredictor as POST /predict.
@@ -19,6 +19,15 @@ from pathlib import Path
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
+
+try:  # the SDK uses httpx or its fork httpx2; either can raise the timeout
+    import httpx
+except ImportError:  # pragma: no cover
+    httpx = None
+try:
+    import httpx2
+except ImportError:
+    httpx2 = None
 from pydantic import ValidationError
 
 from backend.schemas import AREA_TYPES, FACINGS, PROPERTY_AGES, PredictRequest
@@ -30,12 +39,26 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-3.8-flash"
 
-# Gemini returns 503 when a model is overloaded. Each model gets RETRIES_ON_503 retries
-# with exponential backoff and jitter, then GEMINI_FALLBACK_MODEL (if set) is tried.
-RETRIES_ON_503 = 3
-BACKOFF_BASE_SECONDS = 0.5
+# Every Gemini call is cut off after CALL_TIMEOUT_SECONDS. On a 503 (overloaded) the main
+# model is retried RETRIES_ON_503 time(s) after a backoff with jitter; on a timeout, or if
+# it is still 503, GEMINI_FALLBACK_MODEL (if set) takes over for the rest of the request.
+# The whole /chat request gets REQUEST_BUDGET_SECONDS; the frontend waits 60 s.
+CALL_TIMEOUT_SECONDS = 12
+REQUEST_BUDGET_SECONDS = 45
+MIN_CALL_SECONDS = 2  # don't start a call with less time than this left
+RETRIES_ON_503 = 1
+BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_MAX_SECONDS = 4
 _sleep = time.sleep  # replaced in tests
+_clock = time.monotonic  # replaced in tests
+
+_TIMEOUT_ERRORS = tuple(
+    cls for cls in (
+        getattr(httpx, "TimeoutException", None),
+        getattr(httpx2, "TimeoutException", None),
+        TimeoutError,
+    ) if cls is not None
+)
 MAX_TOOL_ROUNDS = 5
 TEMPERATURE = 0.2
 
@@ -314,8 +337,16 @@ def unsourced_figures(reply, sources):
 
 # ---------- Gemini ----------
 
+def _http_options(timeout_seconds):
+    """Per-call timeout (the SDK takes milliseconds) and no SDK retries: ours handle that."""
+    return types.HttpOptions(
+        timeout=int(timeout_seconds * 1000),
+        retry_options=types.HttpRetryOptions(attempts=1),
+    )
+
+
 def _make_client(api_key):
-    return genai.Client(api_key=api_key)
+    return genai.Client(api_key=api_key, http_options=_http_options(CALL_TIMEOUT_SECONDS))
 
 
 def _to_contents(messages):
@@ -326,7 +357,11 @@ def _to_contents(messages):
 
 
 class _Unavailable(Exception):
-    """The model answered 503 on every attempt."""
+    """This model can't answer now. reason: "503", "timeout" or "out_of_time" (request budget used up)."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def backoff_delay(retry):
@@ -345,20 +380,26 @@ def _redact(text, api_key):
     return text.replace(api_key, "[redacted]") if api_key else text
 
 
-def _log_api_error(level, model, exc, api_key, note=""):
-    logger.log(
-        level, "Gemini %s returned %s %s: %s%s",
-        model, exc.code, exc.status or "", _redact(exc.message, api_key), note,
-    )
+def _log_attempt(level, model, result, started, detail=""):
+    logger.log(level, "Gemini attempt model=%s result=%s time=%.2fs%s",
+               model, result, _clock() - started, f" ({detail})" if detail else "")
 
 
-def _generate_once(client, model, contents, config, api_key):
+def _attempt(client, model, contents, config, api_key, deadline):
+    """One Gemini call, cut off at CALL_TIMEOUT_SECONDS or the request deadline, whichever is sooner."""
+    timeout = min(CALL_TIMEOUT_SECONDS, deadline - _clock())
+    if timeout < MIN_CALL_SECONDS:
+        raise _Unavailable("out_of_time")
+    call_config = config.model_copy(update={"http_options": _http_options(timeout)})
+
+    started = _clock()
     try:
-        return client.models.generate_content(model=model, contents=contents, config=config)
+        response = client.models.generate_content(model=model, contents=contents, config=call_config)
     except errors.APIError as exc:
+        result = f"{exc.code} {exc.status or ''}".strip()
+        _log_attempt(logging.WARNING, model, result, started, _redact(exc.message, api_key))
         if exc.code == 503:
-            raise _Unavailable() from exc
-        _log_api_error(logging.WARNING, model, exc, api_key)
+            raise _Unavailable("503") from exc
         if exc.code == 429:
             raise ChatError(
                 "rate_limited",
@@ -368,27 +409,30 @@ def _generate_once(client, model, contents, config, api_key):
         if exc.code in (401, 403) or (exc.code == 400 and "API key" in str(exc.message)):
             raise ChatError("bad_key", "The Gemini API key was rejected. Check GEMINI_API_KEY in .env.", 503) from exc
         raise ChatError("llm_error", f"The assistant service returned an error ({exc.code}). Try again.", 502) from exc
-    except Exception as exc:  # network failures, timeouts
-        logger.warning("Gemini %s request failed: %s: %s", model, type(exc).__name__, _redact(exc, api_key))
+    except _TIMEOUT_ERRORS as exc:
+        _log_attempt(logging.WARNING, model, "timeout", started, f"limit {timeout:.0f}s")
+        raise _Unavailable("timeout") from exc
+    except Exception as exc:  # other network failures
+        _log_attempt(logging.WARNING, model, "error", started, f"{type(exc).__name__}: {_redact(exc, api_key)}")
         raise ChatError("llm_error", "Couldn't reach the assistant service. Try again.", 502) from exc
 
+    _log_attempt(logging.INFO, model, "ok", started)
+    return response
 
-def _generate_with_retry(client, model, contents, config, api_key):
-    """One model call, retrying 503s with backoff. Raises _Unavailable if every attempt got 503."""
-    attempts = RETRIES_ON_503 + 1
-    for attempt in range(attempts):
+
+def _generate_on_model(client, model, contents, config, api_key, deadline):
+    """Call one model, retrying a 503 RETRIES_ON_503 time(s). Timeouts aren't retried."""
+    for retry in range(RETRIES_ON_503 + 1):
         try:
-            return _generate_once(client, model, contents, config, api_key)
-        except _Unavailable as unavailable:
-            exc = unavailable.__cause__
-            if attempt < RETRIES_ON_503:
-                delay = backoff_delay(attempt)
-                _log_api_error(logging.WARNING, model, exc, api_key,
-                               f" (attempt {attempt + 1} of {attempts}, retrying in {delay:.1f}s)")
-                _sleep(delay)
-            else:
-                _log_api_error(logging.ERROR, model, exc, api_key, f" (attempt {attempts} of {attempts}, giving up)")
-    raise _Unavailable()
+            return _attempt(client, model, contents, config, api_key, deadline)
+        except _Unavailable as exc:
+            if exc.reason != "503" or retry == RETRIES_ON_503:
+                raise
+            # Leave enough time for the retry itself.
+            delay = min(backoff_delay(retry), max(0.0, deadline - _clock() - MIN_CALL_SECONDS))
+            logger.info("Gemini %s: retrying in %.1fs", model, delay)
+            _sleep(delay)
+    raise _Unavailable("503")  # not reached
 
 
 def _model_chain():
@@ -398,17 +442,20 @@ def _model_chain():
     return [main, fallback] if fallback and fallback != main else [main]
 
 
-def _generate(client, models, contents, config, api_key):
-    """Call the first model in `models`. If it stays unavailable, drop it and use the next,
-    so the rest of the turn keeps using the fallback."""
+def _generate(client, models, contents, config, api_key, deadline):
+    """Call the first model in `models`. If it is unavailable, drop it and use the next,
+    so the rest of the request keeps using the fallback."""
     while True:
         try:
-            return _generate_with_retry(client, models[0], contents, config, api_key)
-        except _Unavailable:
-            if len(models) > 1:
-                logger.warning("Gemini %s unavailable; switching to fallback model %s", models[0], models[1])
+            return _generate_on_model(client, models[0], contents, config, api_key, deadline)
+        except _Unavailable as exc:
+            if exc.reason != "out_of_time" and len(models) > 1:
+                logger.warning("Gemini %s unavailable (%s); switching to fallback model %s",
+                               models[0], exc.reason, models[1])
                 models.pop(0)
                 continue
+            if exc.reason == "out_of_time":
+                logger.error("Gemini: /chat time budget of %ss used up", REQUEST_BUDGET_SECONDS)
             raise ChatError("busy", BUSY_MESSAGE, 503) from None
 
 
@@ -421,6 +468,7 @@ def chat(messages, form_estimate, predictor):
             "The assistant isn't set up: add GEMINI_API_KEY to the project's .env and restart the backend.",
             503,
         )
+    deadline = _clock() + REQUEST_BUDGET_SECONDS
     models = _model_chain()
     client = _make_client(api_key)
     config = types.GenerateContentConfig(
@@ -438,7 +486,7 @@ def chat(messages, form_estimate, predictor):
 
     # At most MAX_TOOL_ROUNDS rounds of tool calls, a final answer and one price-guard retry.
     for _ in range(MAX_TOOL_ROUNDS + 2):
-        response = _generate(client, models, contents, config, api_key)
+        response = _generate(client, models, contents, config, api_key, deadline)
         calls = response.function_calls or []
 
         if calls:

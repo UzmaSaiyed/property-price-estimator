@@ -3,6 +3,7 @@
 Run from the project root:
     uvicorn backend.main:app --reload
 """
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -33,6 +34,16 @@ def cors_origins():
     if not value:
         return DEFAULT_CORS_ORIGINS
     return [origin.strip() for origin in value.split(",") if origin.strip()]
+
+
+# Show the backend's own INFO logs (e.g. every Gemini attempt) under uvicorn,
+# which only sets up handlers for its own loggers.
+_backend_logger = logging.getLogger("backend")
+_backend_logger.setLevel(logging.INFO)
+if not logging.getLogger().handlers and not _backend_logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+    _backend_logger.addHandler(_handler)
 
 
 @asynccontextmanager

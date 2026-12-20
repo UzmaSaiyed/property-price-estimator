@@ -1,4 +1,5 @@
 """Tests for POST /chat with the Gemini call mocked. Run from the project root: pytest"""
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from google.genai import errors, types
@@ -34,42 +35,88 @@ def text(value):
     ))])
 
 
+class Clock:
+    """Fake time for llm._clock and llm._sleep, so hangs and backoff take no real time."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class Hang:
+    """A call that never answers: it uses up the timeout it was given, then times out like the SDK."""
+
+
+class Slow:
+    """A response that takes `seconds` to arrive."""
+
+    def __init__(self, seconds, response):
+        self.seconds = seconds
+        self.response = response
+
+
 class FakeGemini:
     """Returns scripted responses in order (or raises them) and records each request."""
 
-    def __init__(self, script):
+    def __init__(self, script, clock):
         self.script = list(script)
+        self.clock = clock
         self.requests = []
         self.models = self
 
     def generate_content(self, model, contents, config):
-        self.requests.append({"model": model, "contents": list(contents), "config": config})
+        timeout = config.http_options.timeout / 1000
+        self.requests.append({"model": model, "contents": list(contents), "config": config, "timeout": timeout})
         item = self.script.pop(0) if self.script else call("predict_price", **FLAT)
+        if isinstance(item, Hang):
+            self.clock.now += timeout
+            raise httpx.ReadTimeout("The read operation timed out")
+        if isinstance(item, Slow):
+            self.clock.now += item.seconds
+            item = item.response
         if isinstance(item, Exception):
             raise item
         return item
 
 
 @pytest.fixture
-def sleeps(monkeypatch):
-    """Backoff delays requested by the retry code; nothing actually sleeps."""
-    delays = []
-    monkeypatch.setattr(llm, "_sleep", delays.append)
-    return delays
+def clock(monkeypatch):
+    fake = Clock()
+    monkeypatch.setattr(llm, "_clock", fake)
+    monkeypatch.setattr(llm, "_sleep", fake.sleep)
+    return fake
 
 
 @pytest.fixture
-def gemini(monkeypatch, sleeps):
+def sleeps(clock):
+    """Backoff delays requested by the retry code."""
+    return clock.sleeps
+
+
+@pytest.fixture
+def gemini(monkeypatch, clock):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setenv("GEMINI_MODEL", "test-model")
     monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
 
     def install(*script):
-        fake = FakeGemini(script)
+        fake = FakeGemini(script, clock)
         monkeypatch.setattr(llm, "_make_client", lambda api_key: fake)
         return fake
 
     return install
+
+
+@pytest.fixture
+def fallback(monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
 
 
 def ask(client, text_, form_estimate=None, history=()):
@@ -121,14 +168,105 @@ def models_called(fake):
     return [r["model"] for r in fake.requests]
 
 
-def test_503_is_retried_with_backoff(client, gemini, sleeps):
-    fake = gemini(unavailable(), unavailable(), text("Hello!"))
+# ---------- Timeouts, retries and the fallback model ----------
+
+def test_client_timeout_in_ms_and_no_sdk_retries():
+    client = llm._make_client("test-key")
+    options = client._api_client._http_options
+    assert options.timeout == 12000  # the SDK's timeout is in milliseconds
+    assert options.retry_options.attempts == 1
+
+
+def test_every_call_has_12s_timeout_and_no_sdk_retries(client, gemini):
+    fake = gemini(call("predict_price", **FLAT), text("Done."))
+    ask(client, "Price for a 2 BHK, 2 bath, 850 sq ft carpet in Andheri West?")
+    for request in fake.requests:
+        assert request["config"].http_options.timeout == 12000
+        assert request["config"].http_options.retry_options.attempts == 1
+
+
+def test_hanging_call_switches_to_fallback_immediately(client, gemini, fallback, clock):
+    start = clock.now
+    fake = gemini(Hang(), text("Hello from the backup."))
     response = ask(client, "Hi")
     assert response.status_code == 200
+    assert response.json()["reply"] == "Hello from the backup."
+    assert models_called(fake) == ["test-model", "backup-model"]
+    assert clock.sleeps == []  # no retry of the main model after a timeout
+    assert clock.now - start == pytest.approx(12)
+
+
+def test_hanging_call_without_fallback_is_busy(client, gemini):
+    fake = gemini(Hang())
+    response = ask(client, "Hi")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "busy"
+    assert len(fake.requests) == 1
+
+
+def test_both_models_hang(client, gemini, fallback, clock):
+    start = clock.now
+    fake = gemini(Hang(), Hang())
+    response = ask(client, "Hi")
+    assert response.status_code == 503
+    assert response.json()["detail"] == {"code": "busy", "message": "The assistant is busy, please try again in a minute."}
+    assert models_called(fake) == ["test-model", "backup-model"]
+    assert clock.now - start == pytest.approx(24)
+
+
+def test_503_is_retried_once(client, gemini, sleeps):
+    fake = gemini(unavailable(), text("Hello!"))
+    response = ask(client, "Hi")
     assert response.json()["reply"] == "Hello!"
-    assert models_called(fake) == ["test-model"] * 3
+    assert models_called(fake) == ["test-model"] * 2
+    assert len(sleeps) == 1 and 0.5 <= sleeps[0] <= 1.0
+
+
+def test_503_twice_switches_to_fallback(client, gemini, fallback, sleeps):
+    fake = gemini(unavailable(), unavailable(), text("Hello from the backup."))
+    response = ask(client, "Hi")
+    assert response.status_code == 200
+    assert response.json()["reply"] == "Hello from the backup."
+    assert models_called(fake) == ["test-model", "test-model", "backup-model"]
+    assert len(sleeps) == 1
+
+
+def test_fallback_is_kept_for_the_rest_of_the_request(client, gemini, fallback):
+    price = client.post("/predict", json=FLAT).json()["price_crore"]
+    fake = gemini(Hang(), call("predict_price", **FLAT), text(f"About {llm.format_price(price)}."))
+    assert ask(client, "Price for a 2 BHK, 2 bath, 850 sq ft carpet in Andheri West?").status_code == 200
+    assert models_called(fake) == ["test-model", "backup-model", "backup-model"]
+
+
+def test_both_models_unavailable(client, gemini, fallback, sleeps):
+    fake = gemini(*[unavailable()] * 4)
+    response = ask(client, "Hi")
+    assert response.status_code == 503
+    assert response.json()["detail"]["message"] == llm.BUSY_MESSAGE
+    assert models_called(fake) == ["test-model"] * 2 + ["backup-model"] * 2
     assert len(sleeps) == 2
-    assert sleeps[0] < sleeps[1]
+
+
+def test_fallback_hangs_after_main_503s(client, gemini, fallback):
+    fake = gemini(unavailable(), unavailable(), Hang())
+    assert ask(client, "Hi").json()["detail"]["code"] == "busy"
+    assert models_called(fake) == ["test-model", "test-model", "backup-model"]
+
+
+def test_whole_request_limited_to_45_seconds(client, gemini, fallback, clock):
+    start = clock.now
+    fake = gemini(
+        Slow(20, call("predict_price", **FLAT)),
+        Slow(20, call("predict_price", **FLAT)),
+        Hang(),  # only 5 s left, so the call gets a 5 s timeout
+    )
+    response = ask(client, "Price?")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "busy"
+    assert [r["timeout"] for r in fake.requests] == [12, 12, pytest.approx(5)]
+    # The fallback isn't started with under MIN_CALL_SECONDS left.
+    assert models_called(fake) == ["test-model"] * 3
+    assert clock.now - start <= llm.REQUEST_BUDGET_SECONDS
 
 
 def test_backoff_is_exponential_with_jitter(monkeypatch):
@@ -142,64 +280,43 @@ def test_backoff_is_exponential_with_jitter(monkeypatch):
     assert llm.backoff_delay(20) <= llm.BACKOFF_MAX_SECONDS
 
 
-def test_503_retries_then_fallback_model(client, gemini, sleeps, monkeypatch):
-    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
-    fake = gemini(*[unavailable()] * 4, text("Hello from the backup."))
-    response = ask(client, "Hi")
-    assert response.status_code == 200
-    assert response.json()["reply"] == "Hello from the backup."
-    assert models_called(fake) == ["test-model"] * 4 + ["backup-model"]
-    assert len(sleeps) == 3
-
-
-def test_fallback_is_kept_for_the_rest_of_the_turn(client, gemini, monkeypatch):
-    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
-    price = client.post("/predict", json=FLAT).json()["price_crore"]
-    fake = gemini(*[unavailable()] * 4, call("predict_price", **FLAT), text(f"About {llm.format_price(price)}."))
-    assert ask(client, "Price for a 2 BHK, 2 bath, 850 sq ft carpet in Andheri West?").status_code == 200
-    assert models_called(fake) == ["test-model"] * 4 + ["backup-model"] * 2
-
-
-def test_both_models_unavailable(client, gemini, sleeps, monkeypatch):
-    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
-    fake = gemini(*[unavailable()] * 8)
-    response = ask(client, "Hi")
-    assert response.status_code == 503
-    assert response.json()["detail"] == {"code": "busy", "message": "The assistant is busy, please try again in a minute."}
-    assert models_called(fake) == ["test-model"] * 4 + ["backup-model"] * 4
-    assert len(sleeps) == 6
-
-
-def test_unavailable_without_fallback(client, gemini):
-    fake = gemini(*[unavailable()] * 4)
-    response = ask(client, "Hi")
-    assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "busy"
-    assert len(fake.requests) == 4
-
-
-def test_other_errors_are_not_retried(client, gemini, sleeps, monkeypatch):
-    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
+def test_other_errors_are_not_retried(client, gemini, fallback, sleeps):
     fake = gemini(errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}}))
     assert ask(client, "Hi").status_code == 429
     assert len(fake.requests) == 1
     assert sleeps == []
 
 
-def test_logs_gemini_status_but_not_key(client, gemini, monkeypatch, caplog):
+def test_every_attempt_is_logged(client, gemini, fallback, caplog):
+    gemini(unavailable(), Slow(3, unavailable()), Slow(1.5, text("Hi!")))
+    with caplog.at_level("INFO", logger="backend.llm"):
+        ask(client, "Hi")
+    attempts = [r.getMessage() for r in caplog.records if "Gemini attempt" in r.getMessage()]
+    assert attempts == [
+        "Gemini attempt model=test-model result=503 UNAVAILABLE time=0.00s (The model is overloaded.)",
+        "Gemini attempt model=test-model result=503 UNAVAILABLE time=3.00s (The model is overloaded.)",
+        "Gemini attempt model=backup-model result=ok time=1.50s",
+    ]
+    assert "switching to fallback model backup-model" in caplog.text
+
+
+def test_timeout_is_logged(client, gemini, fallback, caplog):
+    gemini(Hang(), text("Hi!"))
+    with caplog.at_level("INFO", logger="backend.llm"):
+        ask(client, "Hi")
+    assert "Gemini attempt model=test-model result=timeout time=12.00s (limit 12s)" in caplog.text
+    assert "unavailable (timeout); switching to fallback" in caplog.text
+
+
+def test_logs_never_include_the_key(client, gemini, fallback, monkeypatch, caplog):
     key = "AIza-secret-test-key"
     monkeypatch.setenv("GEMINI_API_KEY", key)
-    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "backup-model")
     leaky = errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": f"Overloaded for key {key}"}})
-    gemini(leaky, *[unavailable()] * 7)
-    with caplog.at_level("WARNING", logger="backend.llm"):
+    gemini(leaky, *[unavailable()] * 3)
+    with caplog.at_level("INFO", logger="backend.llm"):
         ask(client, "Hi")
-    log = caplog.text
-    assert "503 UNAVAILABLE: The model is overloaded." in log
-    assert "test-model" in log and "backup-model" in log
-    assert "switching to fallback" in log
-    assert key not in log
-    assert "[redacted]" in log
+    assert key not in caplog.text
+    assert "[redacted]" in caplog.text
 
 
 def test_network_error(client, gemini):

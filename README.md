@@ -50,7 +50,7 @@ uvicorn backend.main:app --reload
 cp .env.example .env
 ```
 
-Then set `GEMINI_API_KEY` in `.env` (get a key at https://aistudio.google.com/apikey). `GEMINI_MODEL` defaults to `gemini-3.8-flash`, which has a free tier. If Gemini answers 503 (overloaded), the request is retried 3 times with exponential backoff and jitter, then `GEMINI_FALLBACK_MODEL` is tried if it is set. If both fail, the assistant says it is busy. Restart the API after changing `.env`.
+Then set `GEMINI_API_KEY` in `.env` (get a key at https://aistudio.google.com/apikey). `GEMINI_MODEL` defaults to `gemini-3.8-flash`, which has a free tier. Each Gemini call times out after 12 seconds, and the SDK's own retries are off. If the main model answers 503 (overloaded), it is retried once after a short backoff with jitter. If it still fails, or if it times out, `GEMINI_FALLBACK_MODEL` takes over for the rest of the request, if it is set. If neither model answers, or the whole `/chat` request reaches 45 seconds, the assistant says it is busy. Every attempt is logged with the model, the result and the time taken. Restart the API after changing `.env`.
 
 On the Gemini free tier, Google may use prompts to improve its products, so don't type clients' personal details into the assistant. Use a paid-tier key if that matters.
 
