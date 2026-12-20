@@ -208,16 +208,18 @@ def test_invalid_input_rejected(client, change):
 
 # ---------- CORS ----------
 
-def test_cors_allows_react_dev_server(client):
+def test_cors_preflight_allows_any_origin(client):
     response = client.options("/predict", headers={
-        "Origin": "http://localhost:5173",
+        "Origin": "https://my-frontend.onrender.com",
         "Access-Control-Request-Method": "POST",
         "Access-Control-Request-Headers": "Content-Type",
     })
     assert response.status_code == 200
-    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert response.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in response.headers
 
 
-def test_cors_blocks_other_origins(client):
+def test_cors_allows_any_origin_without_credentials(client):
     response = client.get("/options", headers={"Origin": "https://example.com"})
-    assert "access-control-allow-origin" not in response.headers
+    assert response.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in response.headers

@@ -9,7 +9,7 @@ from backend.predictor import METRICS_PATH, MODEL_PATH
 if not MODEL_PATH.exists() or not METRICS_PATH.exists():
     pytest.skip("Train the model first (notebooks/train_model.ipynb)", allow_module_level=True)
 
-from backend import llm  # noqa: E402
+from backend import llm, main  # noqa: E402
 from backend.main import app  # noqa: E402
 
 FLAT = {"locality": "Andheri West", "bedrooms": 2, "bathrooms": 2, "area_sqft": 850, "area_type": "Carpet Area"}
@@ -19,6 +19,13 @@ FLAT = {"locality": "Andheri West", "bedrooms": 2, "bathrooms": 2, "area_sqft": 
 def client():
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def fresh_chat_limit():
+    main.chat_limiter.reset()
+    yield
+    main.chat_limiter.reset()
 
 
 # ---------- Fake Gemini ----------
@@ -482,6 +489,38 @@ def test_format_price():
     assert llm.format_price(0.925) == "₹92.5 lakh"
     assert llm.format_price(12.5) == "₹12.50 crore"
     assert llm.format_rupees(1234567) == "₹12,34,567"
+
+
+# ---------- /chat limits ----------
+
+def test_chat_limited_to_10_per_minute(client, monkeypatch):
+    monkeypatch.setattr(llm, "chat", lambda *args: {"reply": "Hi", "tools_used": []})
+    for _ in range(main.CHAT_LIMIT_PER_MINUTE):
+        assert ask(client, "Hi").status_code == 200
+    response = ask(client, "Hi")
+    assert response.status_code == 429
+    assert response.json()["detail"]["code"] == "chat_limit"
+    assert "minute" in response.json()["detail"]["message"]
+
+
+def test_chat_limiter_windows():
+    now = [0.0]
+    limiter = main.ChatLimiter(per_minute=10, per_day=200, clock=lambda: now[0])
+    for _ in range(10):
+        assert limiter.check() is None
+    assert limiter.check() == "minute"
+    now[0] += 60  # a minute later the per-minute window is clear again
+    assert limiter.check() is None
+
+    sent = 11
+    while sent < 200:
+        now[0] += 6  # 10 a minute, never over the per-minute limit
+        assert limiter.check() is None
+        sent += 1
+    now[0] += 60
+    assert limiter.check() == "day"
+    now[0] = 24 * 3600 + 1  # 24 hours after the first requests
+    assert limiter.check() is None
 
 
 # ---------- Validation ----------

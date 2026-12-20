@@ -42,7 +42,7 @@ DEFAULT_MODEL = "gemini-3.8-flash"
 # Every Gemini call is cut off after CALL_TIMEOUT_SECONDS. On a 503 (overloaded) the main
 # model is retried RETRIES_ON_503 time(s) after a backoff with jitter; on a timeout, or if
 # it is still 503, GEMINI_FALLBACK_MODEL (if set) takes over for the rest of the request.
-# The whole /chat request gets REQUEST_BUDGET_SECONDS; the frontend waits 60 s.
+# The whole /chat request gets REQUEST_BUDGET_SECONDS; the frontend waits 90 s.
 CALL_TIMEOUT_SECONDS = 12
 REQUEST_BUDGET_SECONDS = 45
 MIN_CALL_SECONDS = 2  # don't start a call with less time than this left

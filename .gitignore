@@ -22,11 +22,8 @@ data/raw/*
 data/processed/*
 !data/**/.gitkeep
 
-# Trained models
-models/*
-!models/.gitkeep
+# Trained models (the deployed model and its metrics are committed)
 *.pkl
-*.joblib
 *.h5
 
 # Testing / coverage

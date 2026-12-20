@@ -9,7 +9,7 @@ property-price-predictor/
 ├── data/
 │   ├── raw/          # Original, untouched datasets (not committed)
 │   └── processed/    # Cleaned / feature-engineered data (not committed)
-├── models/           # Trained model files (not committed)
+├── models/           # Trained model and its metrics (committed, used by the API)
 ├── notebooks/        # Jupyter notebooks for exploration
 ├── src/              # Source code (data prep, training, prediction)
 ├── tests/            # Unit tests
@@ -54,7 +54,7 @@ Then set `GEMINI_API_KEY` in `.env` (get a key at https://aistudio.google.com/ap
 
 On the Gemini free tier, Google may use prompts to improve its products, so don't type clients' personal details into the assistant. Use a paid-tier key if that matters.
 
-CORS allows the React dev server on ports 5173 and 3000. To allow other origins, set `CORS_ORIGINS` (comma-separated).
+CORS allows requests from any website, without credentials. `/chat` is limited to 10 messages a minute and 200 a day, counted across all users together; over the limit it answers 429. The counts are kept in memory, so they reset when the server restarts.
 
 Run the tests with `pytest`.
 

@@ -1,10 +1,10 @@
-// Talks to the FastAPI backend. The URL comes from VITE_API_URL in frontend/.env.
+// Talks to the FastAPI backend. The URL comes from VITE_API_URL, read at build time
+// (frontend/.env locally, an environment variable on the host).
 export const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
 
-const TIMEOUT_MS = 15000
-// The assistant may call several tools, and the backend gives /chat up to 45 s
-// (including a switch to the fallback model), so the browser waits longer than that.
-const CHAT_TIMEOUT_MS = 60000
+// 90 s covers a free-tier backend waking up from sleep, and /chat, which the backend
+// allows up to 45 s (several tool calls and a switch to the fallback model).
+const TIMEOUT_MS = 90000
 
 export class ApiError extends Error {
   /**
@@ -20,7 +20,7 @@ export class ApiError extends Error {
 
 async function request(path, { timeout = TIMEOUT_MS, ...options } = {}) {
   if (!API_URL) {
-    throw new ApiError('config', 'The API address is not set. Add VITE_API_URL to frontend/.env and restart the dev server.')
+    throw new ApiError('config', 'The API address is not set. Set VITE_API_URL (in frontend/.env locally) and rebuild or restart the dev server.')
   }
 
   let response
@@ -53,6 +53,9 @@ async function request(path, { timeout = TIMEOUT_MS, ...options } = {}) {
 }
 
 function chatError(status, { code, message }) {
+  if (code === 'chat_limit') {
+    return new ApiError('rate_limit', message || 'Too many messages. Wait a minute and try again.')
+  }
   if (status === 429 || code === 'rate_limited') {
     return new ApiError('rate_limit', 'The assistant has hit its usage limit (Gemini free tier). Wait a minute and try again.')
   }
@@ -96,5 +99,4 @@ export const sendChat = (messages, formEstimate) =>
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ messages, form_estimate: formEstimate ?? null }),
-    timeout: CHAT_TIMEOUT_MS,
   })
