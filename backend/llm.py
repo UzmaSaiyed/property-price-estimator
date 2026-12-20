@@ -185,6 +185,7 @@ def _price_summary(prediction, area_sqft):
         "locality_listings": prediction["locality_listings"],
         "low_confidence": prediction["low_confidence"],
         "low_confidence_reason": prediction["low_confidence_reason"],
+        "size_warning": prediction["size_warning"],
     }
 
 
@@ -277,6 +278,7 @@ If a question is about anything else, politely decline in one sentence and say w
 Prices:
 - Never state a price, price range or price per sq ft unless it came from a tool result in this conversation. Do not use your own knowledge of property prices.
 - Whenever you give an estimate, also give its likely range. If a result has low_confidence true, say so and give the low_confidence_reason.
+- If a result has a size_warning, include it in your reply.
 - Copy figures exactly as the tools format them (for example "₹1.85 crore", "₹92.5 lakh").
 - These are estimated asking prices from late-2025 listings, not valuations.
 

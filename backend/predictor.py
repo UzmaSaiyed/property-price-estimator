@@ -46,6 +46,18 @@ class PricePredictor:
         # Lower-cased name -> name as written in the data, so "andheri west" matches.
         self._locality_lookup = {name.lower(): name for name in self.locality_counts.index}
         self._compute_typical_amenities()
+        # (bedrooms, area type) -> (smallest, largest) area in the listings.
+        self.area_ranges = {
+            key: (float(low), float(high))
+            for key, (low, high) in self.listings.groupby(["bedrooms", "area_type"])["area_sqft"].agg(["min", "max"]).iterrows()
+        }
+
+    def size_warning(self, request: PredictRequest):
+        """A warning if the area is outside the range listed for this many bedrooms and this area type."""
+        area_range = self.area_ranges.get((request.bedrooms, request.area_type))
+        if area_range is None or not area_range[0] <= request.area_sqft <= area_range[1]:
+            return f"Unusual size for a {request.bedrooms} BHK, so this estimate is less reliable."
+        return None
 
     def _compute_typical_amenities(self):
         columns = ["amenity_" + key for key in AMENITIES]
@@ -147,6 +159,7 @@ class PricePredictor:
             "locality_listings": listings,
             "low_confidence": reason is not None,
             "low_confidence_reason": reason,
+            "size_warning": self.size_warning(request),
             "assumed_amenities": assumed_amenities,
             "similar_flats": self.similar_flats(locality, request),
         }

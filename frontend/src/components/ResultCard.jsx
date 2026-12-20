@@ -86,6 +86,10 @@ export default function ResultCard({ result, payload, amenityLabels, stale, upda
         </div>
       )}
 
+      {result.size_warning && (
+        <div className="notice notice-warn" role="note">{result.size_warning}</div>
+      )}
+
       <div className="stats">
         <div className="stat">
           <span className="stat-label">Price per sq ft</span>

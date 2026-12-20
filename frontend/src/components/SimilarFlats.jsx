@@ -37,14 +37,23 @@ export default function SimilarFlats({ flats, locality }) {
                     {!flat.same_locality && <span className="tag">Other locality</span>}
                   </div>
                 </td>
-                <td>{flat.bedrooms} BHK · {flat.bathrooms} bath</td>
+                <td>
+                  {flat.bedrooms} BHK
+                  <div className="muted small">{flat.bathrooms} bath</div>
+                </td>
                 <td>
                   {formatArea(flat.area_sqft)}
                   <div className="muted small">{shortAreaType(flat.area_type)}</div>
                 </td>
-                <td>{formatFloor(flat.floor, flat.total_floors).replace('Floor ', '') || '—'}</td>
+                <td>
+                  <span className="narrow-only">Floor </span>
+                  {formatFloor(flat.floor, flat.total_floors).replace('Floor ', '') || '—'}
+                </td>
                 <td className="num strong">{formatPrice(flat.price_crore)}</td>
-                <td className="num">{pricePerSqft(flat.price_crore, flat.area_sqft)}</td>
+                <td className="num">
+                  {pricePerSqft(flat.price_crore, flat.area_sqft)}
+                  <span className="narrow-only muted small"> /sq ft</span>
+                </td>
               </tr>
             ))}
           </tbody>

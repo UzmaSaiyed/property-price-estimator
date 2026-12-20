@@ -258,8 +258,8 @@ input:disabled, select:disabled { background: #f1f3f6; color: var(--muted); curs
 }
 
 /* ---------- Similar listings ---------- */
-.table-wrap { overflow-x: auto; margin: 0 -20px -20px; }
-.similar-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; min-width: 620px; }
+.table-wrap { overflow-x: auto; margin: 0 -20px -20px; container-type: inline-size; }
+.similar-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .similar-table th {
   text-align: left;
   font-size: 0.78rem;
@@ -268,17 +268,38 @@ input:disabled, select:disabled { background: #f1f3f6; color: var(--muted); curs
   letter-spacing: 0.03em;
   color: var(--muted);
   background: #f7f9fb;
-  padding: 9px 12px;
+  padding: 9px 10px;
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
-.similar-table td { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
-.similar-table td:first-child { white-space: normal; min-width: 180px; }
+.similar-table td { padding: 11px 10px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
+.similar-table td:first-child { white-space: normal; min-width: 130px; }
 .similar-table tr:last-child td { border-bottom: 0; }
 .similar-table th:first-child, .similar-table td:first-child { padding-left: 20px; }
 .similar-table th:last-child, .similar-table td:last-child { padding-right: 20px; }
 .similar-table .num { text-align: right; white-space: nowrap; }
 .society { font-weight: 600; }
+.narrow-only { display: none; }
+
+/* Too narrow for six columns: each listing becomes two lines,
+   society and price on top, its details and price per sq ft below. */
+@container (max-width: 540px) {
+  .similar-table thead { display: none; }
+  .similar-table tr {
+    display: grid;
+    grid-template-columns: auto auto auto 1fr;
+    column-gap: 14px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .similar-table tr:last-child { border-bottom: 0; }
+  .similar-table td,
+  .similar-table th:first-child, .similar-table td:first-child,
+  .similar-table th:last-child, .similar-table td:last-child { padding: 0; border: 0; min-width: 0; }
+  .similar-table td:nth-child(1) { grid-column: 1 / 4; margin-bottom: 6px; }
+  .similar-table td:nth-child(5) { grid-column: 4; grid-row: 1; }
+  .narrow-only { display: inline; }
+}
 .tag {
   display: inline-block;
   margin-left: 6px;

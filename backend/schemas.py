@@ -124,6 +124,9 @@ class PredictResponse(BaseModel):
     locality_listings: int = Field(description="Number of listings for this locality in the training data.")
     low_confidence: bool
     low_confidence_reason: Optional[str]
+    size_warning: Optional[str] = Field(
+        description="Set when the area is outside the range listed for this many bedrooms and this area type."
+    )
     assumed_amenities: list[str] = Field(
         description="Amenities not given in the request, set to the locality's typical value "
                     "(city-wide if it has fewer than 10 listings or isn't in the data)."

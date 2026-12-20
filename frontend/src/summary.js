@@ -29,6 +29,7 @@ export function clientSummary(payload, result, amenityLabels) {
   if (result.low_confidence) {
     lines.push('', 'Note: there is limited listing data for this locality, so treat this as a rough guide.')
   }
+  if (result.size_warning) lines.push('', `Note: ${result.size_warning}`)
   lines.push('', 'Estimated asking price, based on late-2025 listings. Not a formal valuation.')
 
   return lines.join('\n')

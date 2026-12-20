@@ -354,6 +354,15 @@ def test_predict_price_flow_matches_predict_endpoint(client, gemini):
     assert result["high_crore"] == expected["price_range"]["high_crore"]
     assert result["estimate"] == estimate
     assert result["low_confidence"] is False
+    assert result["size_warning"] is None
+
+
+def test_size_warning_reaches_the_assistant(client, gemini):
+    fake = gemini(call("predict_price", **{**FLAT, "bedrooms": 1, "bathrooms": 1, "area_sqft": 2000}), text("Done."))
+    ask(client, "Price for a 1 BHK, 1 bath, 2000 sq ft carpet flat in Andheri West?")
+    result = tool_responses(fake.requests[1])[0].response
+    assert result["size_warning"] == "Unusual size for a 1 BHK, so this estimate is less reliable."
+    assert "size_warning" in fake.requests[0]["config"].system_instruction
 
 
 def test_config_disables_automatic_calling_and_declares_tools(client, gemini):

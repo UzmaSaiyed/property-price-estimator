@@ -80,6 +80,7 @@ def test_predict_minimal_request(client):
     assert body["price_range"]["low_crore"] < body["price_crore"] < body["price_range"]["high_crore"]
     assert body["low_confidence"] is False
     assert body["low_confidence_reason"] is None
+    assert body["size_warning"] is None
     assert body["locality_listings"] == COUNTS[COMMON_LOCALITY]
     assert body["assumed_amenities"] == list(AMENITIES)
 
@@ -149,6 +150,26 @@ def test_locality_match_ignores_case_and_spaces(client):
     body = client.post("/predict", json={**VALID, "locality": messy}).json()
     assert body["locality"] == COMMON_LOCALITY
     assert body["low_confidence"] is False
+
+
+def test_typical_size_has_no_warning(client):
+    assert client.post("/predict", json=VALID).json()["size_warning"] is None
+
+
+@pytest.mark.parametrize("bedrooms, area_sqft", [(1, 2000), (1, 150), (4, 400), (9, 3000)])
+def test_unusual_size_warns(client, bedrooms, area_sqft):
+    body = client.post("/predict", json={**VALID, "bedrooms": bedrooms, "area_sqft": area_sqft}).json()
+    assert body["size_warning"] == f"Unusual size for a {bedrooms} BHK, so this estimate is less reliable."
+
+
+def test_size_range_depends_on_area_type(client):
+    rows = LISTINGS[LISTINGS["bedrooms"] == 1]
+    largest_carpet = rows[rows["area_type"] == "Carpet Area"]["area_sqft"].max()
+    largest_super = rows[rows["area_type"] == "Super Built-up Area"]["area_sqft"].max()
+    assert largest_carpet < largest_super
+    flat = {**VALID, "bedrooms": 1, "bathrooms": 1, "area_sqft": float(largest_super)}
+    assert client.post("/predict", json={**flat, "area_type": "Super Built-up Area"}).json()["size_warning"] is None
+    assert client.post("/predict", json={**flat, "area_type": "Carpet Area"}).json()["size_warning"] is not None
 
 
 def test_unknown_locality_is_low_confidence(client):
